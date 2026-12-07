@@ -1,0 +1,2 @@
+gspread>=6
+google-auth>=2

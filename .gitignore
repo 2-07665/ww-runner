@@ -1,0 +1,16 @@
+# Local settings and keys: never commit these.
+settings.toml
+service-account*.json
+*.key
+*.env
+
+# Runtime output
+logs/
+state/
+screenshots/
+backups/
+
+__pycache__/
+*.pyc
+.venv/
+

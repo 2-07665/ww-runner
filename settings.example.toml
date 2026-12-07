@@ -1,0 +1,21 @@
+# Copy to settings.toml and fill in. `python wwrun.py setup` can write it for you.
+okww_path = "C:\\path\\to\\ok-wuthering-waves"
+
+[sheet]
+id = "the long id from the Google Sheet link"
+service_account_file = "service-account.json"   # key file, placed in this folder
+runs_tab = "Runs"       # one results tab for all accounts
+
+[accounts.cn]
+server = "cn"            # launcher: "cn" or "global"
+region = "China"         # China, America, Europe, Asia ...
+game_exe = "D:\\Games\\Wuthering Waves\\Wuthering Waves Game\\Wuthering Waves.exe"
+quality = "hd"           # sd, hd or uhd
+config_sheet = "Config" # this account's settings tab
+daily_time = "16:00"     # local time of the daily run in AUTO-MAS
+
+# Optional second stamina source for CN accounts (Kuro BBS login).
+# [accounts.cn.waves]
+# role_id = ""
+# token = ""
+# did = ""
