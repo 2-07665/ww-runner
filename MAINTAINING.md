@@ -69,6 +69,11 @@ The log line of each try names the child window and the way used, so the next oc
 If the box is still there after three tries, the game is closed and started again, up to three launches in one attempt.
 On a failed start the log lists the game's windows with class and size.
 
+## Clean-up
+
+Every attempt closes the game before it starts and after it ends, pass or fail.
+If AUTO-MAS stops ww-runner at one of its time limits, ok-ww and the game are left running. The next attempt stops both before it starts (`okww.kill_stray_okww`, `kill_game`). After the last attempt, an AUTO-MAS after-task script on each user closes them.
+
 ## Rules worth knowing
 
 - Stamina: 1 per 6 minutes up to 240, then backup 1 per 12 minutes up to 480.

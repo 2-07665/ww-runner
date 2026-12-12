@@ -156,6 +156,19 @@ def kill_game() -> None:
         _run_quiet(["taskkill", "/F", "/IM", name])
 
 
+def kill_stray_okww(python: str) -> None:
+    """Stop an ok-ww left running by an attempt that AUTO-MAS cut off at a time limit.
+
+    AUTO-MAS then stops ww-runner only; ok-ww would go on and fight the next attempt for the game.
+    Skipped when ok-ww shares our own Python: that would stop this run too.
+    """
+    if Path(python) == Path(sys.executable):
+        return
+    script = ("Get-Process python,pythonw -ErrorAction SilentlyContinue | "
+              f"Where-Object {{ $_.Path -eq '{python}' }} | Stop-Process -Force")
+    _run_quiet(["powershell", "-NoProfile", "-Command", script])
+
+
 def start_game(account: Account, log: Callable[[str], None], progress: Progress,
                new_watcher: Callable[[], gamewin.StartWatcher] | None = None,
                launch: Callable[[], object] | None = None, kill: Callable[[], None] | None = None,
@@ -212,6 +225,7 @@ def run_task(okww_path: Path, account: Account, task: str, timeout: float, log: 
     """
     outcome = Outcome()
     progress = progress or Progress()
+    kill_stray_okww(python)
     kill_game()  # CN and global installs share process names; start from a known state
     time.sleep(3)
     outcome.error = start_game(account, log, progress)
