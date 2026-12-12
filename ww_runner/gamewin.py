@@ -5,11 +5,16 @@ On a poor connection the game shows a small box (网络异常，请检查后重�
 ourselves, with plain Win32 calls and no OCR: the box is recognised by its owner
 (a program inside this account's game folder), its small size and its shape,
 and 重试 sits at a fixed place inside it.
+
+The box is a dialog of the game's login SDK and 重试 is a child window of it. A
+click posted to the box itself is ignored (seen 2026-12-09 and 12-10), so each
+try uses a different way to press the button; see ``click_retry``.
 """
 
 from __future__ import annotations
 
 import ctypes
+import time
 from ctypes import wintypes
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
@@ -33,6 +38,22 @@ class Window:
 
     def describe(self) -> str:
         return f"{PureWindowsPath(self.path).name} class={self.cls} title={self.title!r} {self.width}x{self.height}"
+
+
+@dataclass(frozen=True)
+class Child:
+    """A child window of the box, placed in the box's own coordinates."""
+
+    hwnd: int
+    cls: str
+    control_id: int
+    left: int
+    top: int
+    right: int
+    bottom: int
+
+    def describe(self) -> str:
+        return f"class={self.cls} id={self.control_id} {self.right - self.left}x{self.bottom - self.top}"
 
 
 def _in_install(window: Window, install: Path) -> bool:
@@ -66,6 +87,21 @@ def retry_point(window: Window) -> tuple[int, int]:
     return round(window.width * RETRY_AT[0]), round(window.height * RETRY_AT[1])
 
 
+def child_at(children: list[Child], point: tuple[int, int]) -> Child | None:
+    """The smallest child window under that point: the button, not a panel behind it."""
+    under = [c for c in children if c.left <= point[0] < c.right and c.top <= point[1] < c.bottom]
+    return min(under, key=lambda c: (c.right - c.left) * (c.bottom - c.top), default=None)
+
+
+def click_method(attempt: int, child: Child | None) -> str:
+    """How try number ``attempt`` (from 1) presses 重试. Each try is a different way."""
+    if child is not None and attempt == 1 and child.control_id:
+        return "command"  # tell the box "your button was clicked", as Windows itself would
+    if child is not None and attempt <= 2:
+        return "child"  # mouse messages to the button's own window
+    return "mouse"  # the real mouse pointer
+
+
 class StartWatcher:
     """Watches the game start. ``poll`` returns (state, log line or None).
 
@@ -77,7 +113,7 @@ class StartWatcher:
                  limit: int = 3) -> None:
         self.install = install
         self.list_windows = list_windows or visible_windows
-        self.click = click or post_click
+        self.click = click or click_retry
         self.wait, self.settle, self.limit = wait, settle, limit
         self.box_seen: tuple[int, float] | None = None  # (hwnd, since)
         self.game_since: float | None = None
@@ -106,10 +142,10 @@ class StartWatcher:
             return "waiting", None
         if self.clicks >= self.limit:
             return "failed", f"网络异常: the box is still there after {self.limit} clicks on 重试"
-        self.click(box, retry_point(box))
         self.clicks += 1
+        how = self.click(box, retry_point(box), self.clicks)
         self.box_seen = (box.hwnd, now)  # the same box must stay for another wait before the next click
-        return "waiting", f"clicked 重试 in the network-error box ({self.clicks} of {self.limit})"
+        return "waiting", f"clicked 重试 in the network-error box ({self.clicks} of {self.limit}): {how}"
 
 
 def visible_windows() -> tuple[list[Window], tuple[int, int]]:
@@ -148,12 +184,67 @@ def visible_windows() -> tuple[list[Window], tuple[int, int]]:
     return found, (user32.GetSystemMetrics(0), user32.GetSystemMetrics(1))
 
 
-def post_click(window: Window, point: tuple[int, int]) -> None:
-    """A left click sent to that window only. The mouse pointer does not move."""
+def child_windows(window: Window) -> list[Child]:
+    """Visible child windows of the box, in the box's client coordinates."""
     user32 = ctypes.windll.user32
-    coords = (point[1] << 16) | (point[0] & 0xFFFF)
-    user32.PostMessageW(window.hwnd, 0x0201, 0x0001, coords)  # WM_LBUTTONDOWN, MK_LBUTTON
-    user32.PostMessageW(window.hwnd, 0x0202, 0, coords)  # WM_LBUTTONUP
+    found: list[Child] = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def each(hwnd, _):
+        if user32.IsWindowVisible(hwnd):
+            rect = wintypes.RECT()
+            user32.GetWindowRect(hwnd, ctypes.byref(rect))
+            corners = (wintypes.POINT * 2)(wintypes.POINT(rect.left, rect.top), wintypes.POINT(rect.right, rect.bottom))
+            user32.MapWindowPoints(None, wintypes.HWND(window.hwnd), corners, 2)  # screen -> box
+            cls = ctypes.create_unicode_buffer(256)
+            user32.GetClassNameW(hwnd, cls, 256)
+            found.append(Child(int(hwnd), cls.value, user32.GetDlgCtrlID(hwnd) & 0xFFFF,
+                               corners[0].x, corners[0].y, corners[1].x, corners[1].y))
+        return True
+
+    user32.EnumChildWindows(wintypes.HWND(window.hwnd), each, 0)
+    return found
+
+
+def click_retry(window: Window, point: tuple[int, int], attempt: int = 1) -> str:
+    """Press 重试 at ``point`` of the box. Returns what was done, for the log.
+
+    Try 1 sends the box its button's "clicked" command, try 2 sends mouse messages to
+    the button's own window, try 3 moves the real mouse pointer and clicks. Without a
+    child window under the point, every try is a real click.
+    """
+    try:
+        child = child_at(child_windows(window), point)
+    except OSError as exc:
+        return f"could not list the box's child windows: {exc}"
+    method = click_method(attempt, child)
+    post = ctypes.windll.user32.PostMessageW
+    post.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+    where = f"button {child.describe()}" if child is not None else "no child window at that point"
+    if method == "command":
+        sent = post(window.hwnd, 0x0111, child.control_id, child.hwnd)  # WM_COMMAND, BN_CLICKED
+        return f"{where}; sent its clicked command to the box ({'ok' if sent else 'refused'})"
+    if method == "child":
+        coords = ((point[1] - child.top) << 16) | ((point[0] - child.left) & 0xFFFF)
+        sent = post(child.hwnd, 0x0201, 0x0001, coords)  # WM_LBUTTONDOWN, MK_LBUTTON
+        sent = post(child.hwnd, 0x0202, 0, coords) and sent  # WM_LBUTTONUP
+        return f"{where}; sent a click to the button itself ({'ok' if sent else 'refused'})"
+    real_click(window, point)
+    return f"{where}; clicked with the real mouse pointer"
+
+
+def real_click(window: Window, point: tuple[int, int]) -> None:
+    """Bring the window to the front, move the mouse pointer to ``point`` in it and left-click."""
+    user32 = ctypes.windll.user32
+    bring_to_front(window)
+    time.sleep(0.3)
+    spot = wintypes.POINT(*point)
+    user32.ClientToScreen(wintypes.HWND(window.hwnd), ctypes.byref(spot))
+    user32.SetCursorPos(spot.x, spot.y)
+    time.sleep(0.2)
+    user32.mouse_event(0x0002, 0, 0, 0, 0)  # left button down
+    time.sleep(0.05)
+    user32.mouse_event(0x0004, 0, 0, 0, 0)  # left button up
 
 
 def bring_to_front(window: Window) -> None:

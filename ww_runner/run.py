@@ -119,12 +119,13 @@ def run(settings: Settings, account: Account, mode: str, log: RunLog, *, dry_run
         return _finish(settings, account, store, report, log, now(), dry_run)
     changes = overlay_mod.ConfigOverlay(settings.okww_path / "configs", backup_dir,
                                         {**overlay_mod.changes_for(mode, config), **okww.device_changes(account)})
+    python = okww.okww_python(settings.okww_path, settings.okww_python)
     if dry_run:
         for line in changes.preview() or ["no config changes"]:
             say(f"overlay: {line}")
         say("game command: " + " ".join(okww.game_command(account)))
         say("then wait for the game window (clicking 重试 on a network-error box), then start ok-ww")
-        say(f"ok-ww command (in {settings.okww_path}): " + " ".join(okww.okww_command(task)))
+        say(f"ok-ww command (in {settings.okww_path}): " + " ".join(okww.okww_command(task, python)))
         say(f"time limit: {okww.TIMEOUTS[mode] // 60} minutes")
         return log.finish(True, "dry run, nothing was started or written")
 
@@ -135,6 +136,7 @@ def run(settings: Settings, account: Account, mode: str, log: RunLog, *, dry_run
             settings.okww_path, account, task, okww.TIMEOUTS[mode], say,
             settings.log_dir / f"{account.name}-{mode}.console.log",
             on_failure=lambda: say(f"screenshot saved: {shot}") if okww.save_screenshot(shot) else None,
+            python=python,
         )
     say(f"ok-ww ended: exit code {outcome.exit_code}, finished={outcome.finished}, error={outcome.error or 'none'}")
 
@@ -144,9 +146,15 @@ def run(settings: Settings, account: Account, mode: str, log: RunLog, *, dry_run
     if mode == "weekly" and report.status == "success":
         state.mark_done(account.name, now(), tz)
         report.note("乐园任务完成")
-    if outcome.stamina_seen:  # what the game showed before each spend; the last spend comes after the last reading
-        report.note("游戏内体力读数 " + "→".join(str(s) for s, _ in outcome.stamina_seen))
+    if outcome.stamina_seen:
+        report.note("游戏内体力 " + stamina_trail(outcome.stamina_seen))
     return _finish(settings, account, store, report, log, now(), dry_run)
+
+
+def stamina_trail(seen: list[list[int]]) -> str:
+    """"239→119→59": the game's stamina before each spend and at the end, without repeated readings."""
+    values = [stamina for stamina, _ in seen]
+    return "→".join(str(v) for i, v in enumerate(values) if i == 0 or v != values[i - 1])
 
 
 def daily_already_done(mode: str, status: Status | None, server_now: dt.datetime | None = None) -> bool:

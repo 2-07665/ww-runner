@@ -28,10 +28,13 @@ LOG_LINE = re.compile(r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d+ (?P<level>\w+) \S+ (
 TASK_STOPPED = re.compile(r"TaskExecutor:(?P<name>.*?) exception stopped")
 TASK_ERROR_INFO = re.compile(r":info_set (?:Error|错误|錯誤)\s+(?P<reason>\S.*)$")
 STAMINA_SEEN = re.compile(r":info_set (?P<kind>current_stamina|back_up_stamina) (?P<value>\d+)\s*$")
+# After its last spend ok-ww logs what is left, as plain text: "current stamina: 19 not enough to continue".
+STAMINA_LEFT = re.compile(r":current stamina: (?P<value>\d+) (?:not enough to continue|must_use completed)")
 TASK_FINISHED = "Successfully Executed Task"
 START_FAILED = "ok:start error"  # ok-ww gave up waiting for the game window, then exits with code 0
 GAME_CLIENT = GAME_PROCESSES[1]
-GAME_START_SECONDS = 300  # for the game window to appear, 重试 clicks included
+GAME_START_SECONDS = 300  # for the game window to appear after one launch, 重试 clicks included
+GAME_LAUNCHES = 3  # a fresh launch gets past a 网络异常 box that 重试 does not clear
 GARDEN_DONE = ("Garden task completed; limit reached", "乐园任务完成", "已达到上限")
 BENIGN_ERRORS = ("can not battle pass, maybe ended",)
 
@@ -43,7 +46,7 @@ class Outcome:
     error: str = ""  # fatal: the attempt failed
     warnings: list[str] = field(default_factory=list)  # task-level errors ok-ww carried on from
     exit_code: int | None = None
-    # [stamina, backup] as the game showed them before each spend. The last spend follows the last reading.
+    # [stamina, backup] as the game showed them before each spend, then what ok-ww said was left at the end.
     stamina_seen: list[list[int]] = field(default_factory=list)
 
 
@@ -63,6 +66,14 @@ def device_changes(account: Account) -> dict[str, dict]:
 
 HOOK_DIR = Path(__file__).resolve().parent / "okww_hook"
 CONFIG_TARGET = "wwrunner_okww_config:config"  # ok-ww's config without WGC_HDR; see okww_hook
+
+
+def okww_python(okww_path: Path, configured: Path | None = None) -> str:
+    """The Python that runs ok-ww: ``okww_python`` from settings, else ok-ww's own .venv, else ours."""
+    if configured is not None:
+        return str(configured)
+    own = okww_path / ".venv" / "Scripts" / "python.exe"
+    return str(own) if own.is_file() else sys.executable
 
 
 def okww_command(task: str, python: str = sys.executable) -> list[str]:
@@ -97,6 +108,9 @@ def read_line(line: str, outcome: Outcome) -> str | None:
             outcome.stamina_seen.append([int(seen["value"]), 0])
         elif outcome.stamina_seen:
             outcome.stamina_seen[-1][1] = int(seen["value"])
+    elif left := STAMINA_LEFT.search(text):
+        backup = outcome.stamina_seen[-1][1] if outcome.stamina_seen else 0
+        outcome.stamina_seen.append([int(left["value"]), backup])
     if "GardenTask" in text and any(marker in text for marker in GARDEN_DONE):
         outcome.garden_done = True
     return f"ok-ww {match['level']} {text}"
@@ -143,36 +157,54 @@ def kill_game() -> None:
 
 
 def start_game(account: Account, log: Callable[[str], None], progress: Progress,
-               watcher: gamewin.StartWatcher | None = None, launch: Callable[[], object] | None = None,
+               new_watcher: Callable[[], gamewin.StartWatcher] | None = None,
+               launch: Callable[[], object] | None = None, kill: Callable[[], None] | None = None,
                clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep) -> str:
-    """Start the game and wait for its real window. Returns "" or the reason it failed."""
-    watcher = watcher or gamewin.StartWatcher(account.game_exe.parent)
-    log(f"starting game: {account.game_exe}")
-    try:
-        (launch or (lambda: subprocess.Popen(game_command(account), cwd=str(account.game_exe.parent))))()
-    except OSError as exc:
-        return f"could not start the game: {exc}"
-    deadline = clock() + GAME_START_SECONDS
-    while clock() < deadline:
-        sleep(2)
-        state, note = watcher.poll(clock())
-        if note:
-            log(note)
-        if state == "ready":
-            log(f"game window is ready ({watcher.game.describe()}); bringing it to the front")
-            if launch is None:
-                gamewin.bring_to_front(watcher.game)  # ok-ww cannot capture a game that is behind other windows
-            return ""
-        if state == "failed":
-            return note or "game start failed"
-        if note := progress.poll(clock()):
-            log(note)
-    return f"no game window after {GAME_START_SECONDS // 60} minutes"
+    """Start the game and wait for its real window. Returns "" or the reason it failed.
+
+    When the 网络异常 box stays after every click on 重试, the game is closed and started
+    again, up to ``GAME_LAUNCHES`` launches in all.
+    """
+    new_watcher = new_watcher or (lambda: gamewin.StartWatcher(account.game_exe.parent))
+    reason = ""
+    for number in range(1, GAME_LAUNCHES + 1):
+        watcher = new_watcher()
+        log(f"starting game: {account.game_exe}" + (f" (launch {number} of {GAME_LAUNCHES})" if number > 1 else ""))
+        try:
+            (launch or (lambda: subprocess.Popen(game_command(account), cwd=str(account.game_exe.parent))))()
+        except OSError as exc:
+            return f"could not start the game: {exc}"
+        reason = f"no game window after {GAME_START_SECONDS // 60} minutes"
+        box_stayed = False
+        deadline = clock() + GAME_START_SECONDS
+        while clock() < deadline:
+            sleep(2)
+            state, note = watcher.poll(clock())
+            if note:
+                log(note)
+            if state == "ready":
+                log(f"game window is ready ({watcher.game.describe()}); bringing it to the front")
+                if launch is None:
+                    gamewin.bring_to_front(watcher.game)  # ok-ww cannot capture a game that is behind other windows
+                return ""
+            if state == "failed":
+                reason, box_stayed = note or "game start failed", True
+                break
+            if note := progress.poll(clock()):
+                log(note)
+        if not box_stayed or number == GAME_LAUNCHES:
+            break
+        log("closing the game and starting it again")
+        for line in gamewin.describe_windows(account.game_exe.parent) if launch is None else []:
+            log(f"game window: {line}")
+        (kill or kill_game)()
+        sleep(5)
+    return reason
 
 
 def run_task(okww_path: Path, account: Account, task: str, timeout: float, log: Callable[[str], None],
              console_log: Path, progress: Progress | None = None,
-             on_failure: Callable[[], None] | None = None) -> Outcome:
+             on_failure: Callable[[], None] | None = None, python: str = sys.executable) -> Outcome:
     """One attempt: fresh game, one ok-ww task, clean-up. Never raises for task failures.
 
     We start the game and wait for its window before ok-ww starts. ok-ww launches a second
@@ -194,7 +226,7 @@ def run_task(okww_path: Path, account: Account, task: str, timeout: float, log: 
     console_log.parent.mkdir(parents=True, exist_ok=True)
     with console_log.open("w", encoding="utf-8", errors="replace") as console:
         log(f"starting ok-ww task {task}")
-        process = subprocess.Popen(okww_command(task), cwd=str(okww_path), stdout=console, env=okww_environment(),
+        process = subprocess.Popen(okww_command(task, python), cwd=str(okww_path), stdout=console, env=okww_environment(),
                                    stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
         deadline = time.monotonic() + timeout
         stop_at: float | None = None
@@ -243,7 +275,10 @@ def run_task(okww_path: Path, account: Account, task: str, timeout: float, log: 
 def save_screenshot(path: Path) -> bool:
     """Save the whole screen as a PNG. Used on failure, for later triage."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    script = (
+    script = (  # DPI-aware first: otherwise a scaled display gives a cropped picture
+        "Add-Type -Namespace W -Name U -MemberDefinition "
+        "'[DllImport(\"user32.dll\")] public static extern bool SetProcessDPIAware();';"
+        "[void][W.U]::SetProcessDPIAware();"
         "Add-Type -AssemblyName System.Windows.Forms,System.Drawing;"
         "$b=[System.Windows.Forms.SystemInformation]::VirtualScreen;"
         "$i=New-Object System.Drawing.Bitmap $b.Width,$b.Height;"

@@ -1,5 +1,6 @@
 import datetime as dt
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -134,6 +135,25 @@ class OkwwLogTests(unittest.TestCase):
         outcome.error = "timed out after 40 minutes"
         self.assertEqual(judge("daily", outcome)[0], "failure")
 
+    def test_stamina_trail_ends_with_what_was_left(self):
+        """Lines from the 2026-12-11 runs: ok-ww reads before each spend, then says what is left."""
+        from ww_runner.run import stamina_trail
+        stamp = "2026-12-11 18:04:07,135 INFO TaskExecutor "
+        outcome, _ = self.read(
+            stamp + "TacetTask:info_set current_stamina 79", stamp + "TacetTask:info_set back_up_stamina 8",
+            stamp + "TacetTask:info_set current_stamina 79", stamp + "TacetTask:info_set back_up_stamina 8",
+            stamp + "BaseWWTask:使用单倍体力",
+            stamp + "BaseWWTask:current stamina: 19 not enough to continue",
+        )
+        self.assertEqual(outcome.stamina_seen, [[79, 8], [79, 8], [19, 8]])
+        self.assertEqual(stamina_trail(outcome.stamina_seen), "79→19")
+        outcome, _ = self.read(
+            stamp + "TacetTask:info_set current_stamina 239", stamp + "TacetTask:info_set current_stamina 239",
+            stamp + "TacetTask:info_set current_stamina 119",
+            stamp + "BaseWWTask:current stamina: 59 must_use completed, no need to use back_up",
+        )
+        self.assertEqual(stamina_trail(outcome.stamina_seen), "239→119→59")
+
     def test_sheet_row(self):
         from ww_runner.run import Report
         from ww_runner.settings import Account
@@ -222,6 +242,8 @@ class OkwwLogTests(unittest.TestCase):
         account = Account(name="us", server="global", game_exe=Path("D:/G/Wuthering Waves.exe"), quality="uhd")
         self.assertEqual(okww.device_changes(account), {"devices.json": {"pc_full_path": str(
             Path("D:/G/Client/Binaries/Win64/Client-Win64-Shipping.exe"))}})
+        self.assertEqual(okww.okww_python(Path("no-such-okww"), Path("X:/py.exe")), str(Path("X:/py.exe")))
+        self.assertEqual(okww.okww_python(Path("no-such-okww")), sys.executable)
         self.assertEqual(okww.okww_command("TacetTask", "py")[1:],
                          ["-m", "ok", "run_task", "TacetTask", "-e", "-c", "wwrunner_okww_config:config"])
         self.assertTrue((okww.HOOK_DIR / "wwrunner_okww_config.py").is_file())
@@ -281,7 +303,7 @@ class GameStartTests(unittest.TestCase):
         from ww_runner.gamewin import StartWatcher
         frames = iter(screens)
         return StartWatcher(self.INSTALL, list_windows=lambda: (next(frames), self.SCREEN),
-                            click=lambda box, point: clicks.append(point), wait=8, settle=5, limit=3)
+                            click=lambda box, point, attempt: clicks.append(point) or f"way {attempt}", wait=8, settle=5, limit=3)
 
     def test_clicks_retry_then_reports_ready(self):
         clicks = []
@@ -305,11 +327,39 @@ class GameStartTests(unittest.TestCase):
         account = Account(name="cn", server="cn", game_exe=self.INSTALL / "Wuthering Waves.exe")
         clock = iter(range(0, 10_000, 2))
         lines = []
+        launches, kills = [], []
         error = okww.start_game(account, lines.append, Progress(sample=lambda: Sample(False)),
-                                watcher=self.watcher([[self.box()]] * 50, []), launch=lambda: None,
+                                new_watcher=lambda: self.watcher([[self.box()]] * 50, []),
+                                launch=lambda: launches.append(1), kill=lambda: kills.append(1),
                                 clock=lambda: next(clock), sleep=lambda s: None)
         self.assertIn("网络异常", error)
-        self.assertEqual(sum("clicked 重试" in line for line in lines), 3)
+        self.assertEqual((len(launches), len(kills)), (3, 2))  # the game is started again twice, then it gives up
+        self.assertEqual(sum("clicked 重试" in line for line in lines), 9)
+
+    def test_start_game_relaunches_past_a_box_that_stays(self):
+        from ww_runner.settings import Account
+        account = Account(name="cn", server="cn", game_exe=self.INSTALL / "Wuthering Waves.exe")
+        clock = iter(range(0, 10_000, 2))
+        game = self.window(2560, 1600, hwnd=9)
+        watchers = iter([self.watcher([[self.box()]] * 50, []), self.watcher([[]] * 3 + [[game]] * 10, [])])
+        lines, launches = [], []
+        error = okww.start_game(account, lines.append, Progress(sample=lambda: Sample(False)),
+                                new_watcher=lambda: next(watchers), launch=lambda: launches.append(1),
+                                kill=lambda: None, clock=lambda: next(clock), sleep=lambda s: None)
+        self.assertEqual((error, len(launches)), ("", 2))
+        self.assertTrue(any("launch 2 of 3" in line for line in lines))
+
+    def test_each_try_presses_the_button_another_way(self):
+        from ww_runner.gamewin import Child, child_at, click_method
+        panel = Child(1, "Static", 0, 0, 0, 752, 356)
+        retry = Child(2, "Button", 1002, 430, 230, 640, 290)  # a guess at the real button; the log will tell
+        leave = Child(3, "Button", 1001, 110, 230, 320, 290)
+        self.assertEqual(child_at([panel, leave, retry], (534, 260)), retry)
+        self.assertIsNone(child_at([leave], (534, 260)))
+        self.assertEqual([click_method(n, retry) for n in (1, 2, 3)], ["command", "child", "mouse"])
+        self.assertEqual([click_method(n, Child(2, "Button", 0, 0, 0, 9, 9)) for n in (1, 2, 3)],
+                         ["child", "child", "mouse"])
+        self.assertEqual([click_method(n, None) for n in (1, 2, 3)], ["mouse"] * 3)
 
 class ProgressTests(unittest.TestCase):
     def test_writes_only_while_the_game_uses_cpu(self):

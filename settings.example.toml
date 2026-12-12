@@ -1,5 +1,6 @@
 # Copy to settings.toml and fill in. `python wwrun.py setup` can write it for you.
 okww_path = "C:\\path\\to\\ok-wuthering-waves"
+# okww_python = "..."   # only if ok-ww's Python is not <okww_path>\\.venv\\Scripts\\python.exe
 
 [sheet]
 id = "the long id from the Google Sheet link"

@@ -44,6 +44,7 @@ class Account:
 class Settings:
     path: Path
     okww_path: Path
+    okww_python: Path | None = None  # default: the python.exe of ok-ww's own .venv
     sheet_id: str = ""
     runs_tab: str = "Runs"  # one results tab for all accounts and tasks
     service_account_file: Path | None = None
@@ -100,6 +101,7 @@ def parse(data: dict, path: Path) -> Settings:
     return Settings(
         path=path,
         okww_path=_resolve(root, okww),
+        okww_python=_resolve(root, str(data["okww_python"]).strip()) if data.get("okww_python") else None,
         sheet_id=str(sheet.get("id") or "").strip(),
         runs_tab=str(sheet.get("runs_tab") or "Runs").strip(),
         service_account_file=_resolve(root, key_file) if key_file else None,

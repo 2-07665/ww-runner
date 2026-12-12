@@ -26,27 +26,35 @@ Each call:
 
 ## Setup
 
-You need: Windows, the game, a working ok-ww checkout with its Python, AUTO-MAS, and a Google Sheet with a service-account key file.
-ok-ww's Python also needs the two packages in `requirements.txt`: `pip install -r requirements.txt`.
+You need: Windows, the game, a working ok-ww checkout with its own `.venv`, [uv](https://docs.astral.sh/uv/), AUTO-MAS, and a Google Sheet with a service-account key file.
+
+ww-runner has its own small Python environment, so updates of ok-ww cannot disturb it. Make it once, in this folder:
+
+```
+uv venv --python 3.12
+uv pip install -r requirements.txt
+```
+
+ok-ww itself is started with the Python of its own `.venv`. Set `okww_python` in `settings.toml` only if it lives elsewhere.
 
 1. Log in once in the game launcher for each server. ww-runner reads stamina through that login.
-2. In this folder, run setup with ok-ww's Python and answer the questions:
+2. In this folder, run setup and answer the questions:
 
    ```
-   C:\path\to\ok-ww\.venv\Scripts\python.exe wwrun.py setup
+   .venv\Scripts\python.exe wwrun.py setup
    ```
 
    It writes `settings.toml`, copies the key file here and creates the empty log files AUTO-MAS asks for.
 3. Check everything. This only reads; it starts nothing.
 
    ```
-   C:\path\to\ok-ww\.venv\Scripts\python.exe wwrun.py check
+   .venv\Scripts\python.exe wwrun.py check
    ```
 
 4. See what a run would do, without doing it:
 
    ```
-   C:\path\to\ok-ww\.venv\Scripts\python.exe wwrun.py run daily --account cn --dry-run
+   .venv\Scripts\python.exe wwrun.py run daily --account cn --dry-run
    ```
 
 5. Add the scripts to AUTO-MAS (next section).
@@ -59,7 +67,7 @@ Add one **General** script per task, with one AUTO-MAS user per account. Use for
 
 | Field | Value |
 | --- | --- |
-| Script path | ok-ww's `python.exe` |
+| Script path | `.venv\Scripts\python.exe` in this folder |
 | Arguments | `C:/path/to/ww-runner/wwrun.py run daily` |
 | Config path | `automas.ini` in this folder, mode File |
 | Config update | Never |
@@ -100,7 +108,7 @@ The results tab has this first row. ww-runner writes it when the tab is empty:
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 
 Each run adds one row under it, so the newest run is on top.
-体力, 后备 and 日常点数 are the values before the run. 结果 is 成功, 跳过, 需检查 or 失败.
+体力, 后备 and 日常点数 are the values before the run. 说明 shows the stamina the game itself showed, such as `239→119→59`: before each spend, then what was left. 结果 is 成功, 跳过, 需检查 or 失败.
 
 The daily task is skipped when the game's API already shows 100 daily points for today.
 
@@ -121,7 +129,7 @@ Look here, in this order:
 Common reasons:
 
 - **Cannot read stamina.** Open the game launcher and log in again.
-- **网络异常 box, or timed out.** A retry usually fixes it. AUTO-MAS retries by itself.
+- **网络异常 box, or timed out.** ww-runner clicks 重试, then starts the game again up to twice. If that still fails, AUTO-MAS retries by itself.
 - **Anything else.** Run `python wwrun.py check`, then the same command with `--dry-run`.
 
 需检查 in the Sheet means the task finished but something looked off. AUTO-MAS counts it as a success.

@@ -5,9 +5,11 @@ from __future__ import annotations
 import ctypes
 import sys
 import unicodedata
+from pathlib import Path
 from typing import Iterator
 
 from . import sheet as sheet_mod
+from .okww import okww_python
 from .settings import Settings
 from .status import read_status
 
@@ -48,6 +50,13 @@ def _okww(settings: Settings) -> Iterator[Line]:
         yield FAIL, "ok-ww", f"main.py not found in {root}"
         return
     yield OK, "ok-ww", str(root)
+    python = Path(okww_python(root, settings.okww_python))
+    if not python.is_file():
+        yield FAIL, "ok-ww python", f"file not found: {python}"
+    elif python == Path(sys.executable):
+        yield OK, "ok-ww python", f"{python} (the same Python as ww-runner)"
+    else:
+        yield OK, "ok-ww python", str(python)
     missing = [n for n in ("DailyTask.json", "TacetTask.json", "Basic Options.json") if not (root / "configs" / n).is_file()]
     if missing:
         yield WARN, "ok-ww configs", f"missing {', '.join(missing)}; open ok-ww once and save its settings"
